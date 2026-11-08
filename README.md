@@ -1,6 +1,6 @@
 # Link
 
-A private, extensible web browser with an Obsidian-style interface, built on Chromium (Electron).
+A private, extensible web browser with an Modern-style interface, built on Chromium (Electron).
 
 ## Install
 
