@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('link', {
   toggleDevTools: invoke('devtools:toggle'),
   update: { check: invoke('update:check'), state: invoke('update:state'), install: invoke('update:install') },
   downloadVideo: invoke('media:download'),
+  ram: { snapshot: invoke('ram:snapshot'), forget: invoke('ram:forget'), usage: invoke('ram:usage'), restart: invoke('ram:restart') },
   on: {
     shortcut: on('shortcut'),
     openTab: on('open-tab'),
@@ -51,6 +52,7 @@ contextBridge.exposeInMainWorld('link', {
     settings: on('settings'),
     bookmarks: on('bookmarks'),
     fullscreen: on('fullscreen'),
+    minimized: on('minimized'),
     vpnStatus: on('vpn-status'),
     notice: on('notice'),
     guestMousedown: on('guest-mousedown'),

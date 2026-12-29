@@ -53,6 +53,7 @@ const PANES = {
       settingItem('Homepage', 'Page that opens in new tabs and with Alt+Home. Leave empty for the Link start page.', homeInput),
       settingItem('Restore tabs on startup', 'Reopen the tabs you had open last time (private tabs are never restored).', toggle(s.restoreTabs, (v) => setSettings({ restoreTabs: v }))),
       settingItem('Memory Saver', 'Tabs you haven’t opened for 15 minutes free their memory, and reload when you go back to them. Tabs playing sound and private tabs stay awake.', toggle(s.memorySaver, (v) => setSettings({ memorySaver: v }))),
+      settingItem('Ultra RAM Saver', 'Uses as little memory as possible. Tabs sleep a few seconds after you leave them and reload when you go back, with your place, history and form fields kept. Tabs with sound, text you haven’t sent, or “Keep this tab awake” (right-click a tab) stay on, and so do private tabs. Pages can feel slower.', toggle(s.ultraSaver, () => toggleUltraSaver())),
       settingItem('Close unused tabs', 'Automatically close tabs you haven’t opened for a while. The current tab, tabs playing sound and private tabs are always kept.',
         dropdown([['0', 'Never'], ['60', 'After 1 hour'], ['360', 'After 6 hours'], ['720', 'After 12 hours'], ['1440', 'After 1 day'], ['4320', 'After 3 days']], String(s.closeIdleAfter || 0), (v) => setSettings({ closeIdleAfter: +v }))),
       settingItem('Search suggestions', 'Show live suggestions from your search engine while you type in the address bar.', toggle(s.suggestions, (v) => setSettings({ suggestions: v }))),

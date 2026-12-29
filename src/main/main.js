@@ -15,6 +15,9 @@ const linkSearch = require('./linkSearch');
 const answers = require('./answers');
 const updater = require('./updater');
 const media = require('./media');
+const ramSaver = require('./ramSaver');
+
+if (store.readJSON('settings', {}).ultraSaver) ramSaver.applyStartupSwitches();
 
 const ROOT = path.join(__dirname, '..');
 const ASSETS = path.join(ROOT, '..', 'assets');
@@ -121,9 +124,13 @@ function createWindow() {
     },
   });
   win.loadFile(path.join(ROOT, 'renderer', 'index.html'));
+  win.webContents.on('will-attach-webview', onWillAttachWebview);
+  win.webContents.on('did-attach-webview', (e, contents) => ramSaver.onAttached(contents));
   win.webContents.on('before-input-event', (e, input) => handleShortcut(e, input));
   win.on('enter-full-screen', () => send('fullscreen', true));
   win.on('leave-full-screen', () => send('fullscreen', false));
+  win.on('minimize', () => send('minimized', true));
+  win.on('restore', () => send('minimized', false));
   win.on('closed', () => { win = null; });
 }
 
@@ -199,6 +206,7 @@ function toggleDevTools(id) {
 // ---------- page (webview guest) wiring ----------
 function setupGuest(contents) {
   protection.attachToGuest(contents);
+  ramSaver.watchTyping(contents);
   const isPrivate = () => contents.session === privateSes;
 
   contents.setWindowOpenHandler(({ url, disposition, features }) => {
@@ -455,6 +463,7 @@ function registerIpc() {
     versions: { app: app.getVersion(), chrome: process.versions.chrome, electron: process.versions.electron },
     downloadsDir: app.getPath('downloads'),
     stats: protection.getStats(),
+    ultraActive: ramSaver.isActive(),
     vpnStatus,
   }));
 
@@ -474,6 +483,10 @@ function registerIpc() {
     send('settings', s);
     return s;
   });
+  h('ram:snapshot', ramSaver.snapshot);
+  h('ram:forget', ramSaver.forget);
+  h('ram:usage', ramSaver.usage);
+  h('ram:restart', ramSaver.restart);
   h('engines:get', () => store.engines());
 
   h('bookmarks:add', (item, parentId) => { const n = store.addBookmark(item, parentId); broadcastBookmarks(); return n; });
@@ -637,17 +650,20 @@ app.on('second-instance', (e, argv) => {
 });
 
 app.on('web-contents-created', (e, contents) => {
-  if (contents.getType() === 'webview') setupGuest(contents);
+  if (contents.getType() !== 'webview') return;
+  ramSaver.onCreated(contents);
+  setupGuest(contents);
 });
 
-app.on('will-attach-webview', (e, prefs, params) => {
+function onWillAttachWebview(e, prefs, params) {
   // Pages never get Node or a custom preload, whatever the shell asks for.
   delete prefs.preload;
   prefs.nodeIntegration = false;
   prefs.contextIsolation = true;
   prefs.sandbox = true;
-  if (![PERSIST_PARTITION, PRIVATE_PARTITION].includes(params.partition)) e.preventDefault();
-});
+  if (![PERSIST_PARTITION, PRIVATE_PARTITION].includes(params.partition)) return e.preventDefault();
+  ramSaver.onWillAttach(params);
+}
 
 // Link encrypts cookies on disk with a key kept in the Keychain. Cookies saved before that (or
 // brought over from another browser) are stored again once so they're encrypted too.

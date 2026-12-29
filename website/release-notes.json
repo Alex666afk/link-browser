@@ -20,5 +20,14 @@
       "Linux x64 AppImage and Debian packages built from this version's source."
     ],
     "source": "Changes since v1.0.0, summarized from the shared app commit history."
+  },
+  "1.0.2": {
+    "notes": [
+      "Added Ultra RAM Saver: a button in the left bar that puts tabs to sleep seconds after you leave them and starts Link with low-memory settings.",
+      "Sleeping tabs come back where you were, with their scroll position, form fields and Back history. This applies to Memory Saver too.",
+      "Tabs with text you haven't sent stay awake, and you can right-click any tab to keep it awake.",
+      "New flat icon."
+    ],
+    "source": "Changes since v1.0.1."
   }
 }

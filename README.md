@@ -34,7 +34,7 @@ Pushing a tag like `v1.0.1` makes GitHub Actions build both the Windows and macO
 - **VPN**: Link VPN is built in and free, with nothing to install. The first time you turn it on, Link downloads a Tor client from torproject.org, checks it against Tor's published checksum, and runs it in the background until Link quits. You can also use your own VPN provider's SOCKS5/HTTPS server. Either way, pages stop loading if the VPN drops, so your real IP never leaks. With Link VPN you can pick the country websites see you in. While the VPN is on, sites can't get your device's location and see the VPN country's time zone, and Google searches that hit Google's "I'm not a robot" wall open in Link Search instead.
 - **Chrome extensions**: install from the Chrome Web Store ("Add to Link" button on extension pages), load unpacked folders, or import the ones you have in Chrome, Edge or Brave.
 - **Import**: bookmarks, history and extensions from Chrome, Edge, Brave, Opera, Opera GX, Vivaldi, Arc, Chromium and Firefox. Bookmark HTML files from any browser. Password CSV exports from any browser, stored encrypted with your OS keychain.
-- Vertical-tab-style sidebar (bookmarks, tabs, history, downloads), a command palette (`Ctrl+P`), a quick switcher (`Ctrl+E`), private tabs, find in page, zoom, and light, dark and system themes with an accent color.
+- Vertical-tab-style sidebar (bookmarks, tabs, history, downloads), a command palette (`Ctrl+P`), a quick switcher (`Ctrl+E`), private tabs, find in page, zoom, an Ultra RAM Saver button (tabs sleep seconds after you leave them and come back where you were), and light, dark and system themes with an accent color.
 
 ## Layout
 

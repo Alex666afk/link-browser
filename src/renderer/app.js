@@ -71,7 +71,7 @@ async function resolveInput(raw) {
 function createTab({ url = homepage(), private: priv = false, background = false, lazy = false, title, index } = {}) {
   const tab = {
     id: ++tabSeq, url, title: title || (isNewTab(url) ? 'New tab' : url), favicon: null, loading: false,
-    private: priv, blocked: 0, wcId: null, ready: false, zoom: 0, audible: false, muted: false, wv: null, lastActive: Date.now(),
+    private: priv, blocked: 0, wcId: null, ready: false, zoom: 0, audible: false, muted: false, wv: null, lastActive: Date.now(), keepAwake: false, saved: null,
   };
   const at = index ?? (state.activeId ? state.tabs.indexOf(activeTab()) + 1 : state.tabs.length);
   state.tabs.splice(at, 0, tab);
@@ -87,7 +87,9 @@ function ensureWebview(tab) {
   const wv = document.createElement('webview');
   wv.setAttribute('partition', tab.private ? PARTITION.private : PARTITION.normal);
   wv.setAttribute('allowpopups', '');
-  wv.setAttribute('src', tab.url);
+  // A tab that slept gets its history and its place on the page back (src/main/ramSaver.js).
+  wv.setAttribute('src', tab.saved ? `link://wake/${tab.saved}#${tab.url}` : tab.url);
+  tab.saved = null;
   tab.wv = wv;
   const update = () => { renderTabs(); if (tab.id === state.activeId) updateChrome(); };
 
@@ -133,14 +135,21 @@ function ensureWebview(tab) {
   wv.addEventListener('close', () => closeTab(tab.id));
   wv.addEventListener('did-fail-load', (e) => {
     if (!e.isMainFrame || e.errorCode === -3) return;
+    if (e.errorCode === -400) return loadIn(tab, e.validatedURL); // a sent form can't be shown again from the cache
     showErrorPage(tab, e.validatedURL, e.errorCode, e.errorDescription);
   });
   $('views').append(wv);
   return wv;
 }
 
+function forgetSleep(tab) {
+  if (tab.saved) L.ram.forget(tab.saved);
+  tab.saved = null;
+}
+
 function loadIn(tab, url) {
   tab.url = url;
+  forgetSleep(tab);
   if (!tab.wv) return ensureWebview(tab);
   if (tab.ready) tab.wv.loadURL(url).catch(() => {});
   else tab.wv.setAttribute('src', url);
@@ -170,6 +179,7 @@ function activateTab(id) {
   if (!tab) return;
   const prev = activeTab();
   if (prev) prev.lastActive = Date.now();
+  if (prev !== tab) sleepSoon();
   state.activeId = id;
   tab.lastActive = Date.now();
   ensureWebview(tab);
@@ -186,19 +196,63 @@ function activateTab(id) {
 
 // Memory Saver: a tab you haven't looked at for a while gives back its memory. It keeps its place,
 // title and icon, and loads again when you switch to it. Tabs playing sound or still loading,
-// and private tabs (whose page would be lost for good), are left alone.
+// and private tabs (whose page would be lost for good), are left alone, and so are tabs with text
+// you typed and haven't sent. Ultra RAM Saver doesn't wait: tabs sleep as soon as you leave them,
+// and so does the open one while the window is minimized.
 const SLEEP_AFTER = 15 * 60000;
-function sleepIdleTabs() {
-  if (!state.settings.memorySaver) return;
-  let slept = false;
-  for (const tab of state.tabs) {
-    if (!tab.wv || tab.id === state.activeId || tab.private || tab.audible || tab.loading || isNewTab(tab.url)) continue;
-    if (Date.now() - tab.lastActive < SLEEP_AFTER) continue;
-    tab.wv.remove();
-    Object.assign(tab, { wv: null, ready: false, wcId: null });
-    slept = true;
-  }
-  if (slept) renderTabs();
+const ULTRA_SLEEP_AFTER = 5000;
+const MINIMIZED_SLEEP_AFTER = 30000;
+let minimizedAt = 0;
+let sleepTimer;
+function sleepSoon() {
+  if (!state.settings.ultraSaver) return;
+  clearTimeout(sleepTimer);
+  sleepTimer = setTimeout(sleepIdleTabs, ULTRA_SLEEP_AFTER + 100);
+}
+function canSleep(tab, after) {
+  if (!tab.wv || !tab.ready || tab.private || tab.audible || tab.loading || tab.keepAwake) return false;
+  if (tab.id === state.activeId) return state.settings.ultraSaver && minimizedAt > 0 && Date.now() - minimizedAt >= MINIMIZED_SLEEP_AFTER;
+  if (isNewTab(tab.url) && !state.settings.ultraSaver) return false;
+  return Date.now() - tab.lastActive >= after;
+}
+async function sleepIdleTabs(after = state.settings.ultraSaver ? ULTRA_SLEEP_AFTER : SLEEP_AFTER) {
+  if (!state.settings.memorySaver && !state.settings.ultraSaver) return;
+  await Promise.all(state.tabs.filter((tab) => canSleep(tab, after)).map(async (tab) => {
+    const { wv } = tab;
+    const saved = await L.ram.snapshot(tab.wcId).catch(() => null);
+    // You may have come back to it, or closed it, in the meantime.
+    if (!saved) return;
+    if (tab.wv !== wv || !canSleep(tab, after)) return L.ram.forget(saved);
+    wv.remove();
+    Object.assign(tab, { wv: null, ready: false, wcId: null, saved });
+  }));
+  renderTabs();
+}
+function onMinimized(on) {
+  minimizedAt = on ? Date.now() : 0;
+  if (on) return setTimeout(sleepIdleTabs, MINIMIZED_SLEEP_AFTER + 100);
+  const tab = activeTab();
+  if (tab && !tab.wv) activateTab(tab.id);
+}
+
+async function toggleUltraSaver() {
+  const on = !state.settings.ultraSaver;
+  const before = await L.ram.usage();
+  await setSettings({ ultraSaver: on });
+  const restart = h('span', { class: 'link-text', onclick: () => L.ram.restart() }, 'Restart Link');
+  const closes = state.tabs.some((t) => t.private) ? ' (this closes your private tabs)' : '';
+  if (!on) return notice(h('span', {}, 'Ultra RAM Saver off', ...(state.ultraActive ? [' · ', restart, ` to go back to full speed${closes}`] : [])), { timeout: 10000 });
+  await sleepIdleTabs(0);
+  await new Promise((resolve) => setTimeout(resolve, 1500)); // the closed pages take a moment to give their memory back
+  const now = await L.ram.usage();
+  notice(h('span', {}, `Ultra RAM Saver on · using ${now} MB${now < before ? `, was ${before} MB` : ''}`, ...(state.ultraActive ? [] : [' · ', restart, ` to save even more${closes}`])), { type: 'success', timeout: 12000 });
+}
+
+// The status bar shows what Link uses while Ultra RAM Saver is on.
+async function refreshRamUsage() {
+  if (!state.settings.ultraSaver || minimizedAt) return;
+  state.ramUsage = await L.ram.usage();
+  renderStatusBar();
 }
 
 // Closes tabs you haven't touched for a while (Settings -> General). The active, audible and
@@ -232,6 +286,7 @@ function closeTab(id) {
   const [tab] = state.tabs.splice(i, 1);
   if (!tab.private) state.closed.push({ url: tab.url, title: tab.title, index: i });
   tab.wv?.remove();
+  forgetSleep(tab);
   if (!state.tabs.length) createTab();
   else if (state.activeId === id) activateTab(state.tabs[Math.min(i, state.tabs.length - 1)].id);
   renderTabs();
@@ -342,6 +397,7 @@ function tabMenu(tab, e) {
     { title: 'Reload', icon: 'rotate-cw', onClick: () => tab.ready && tab.wv.reload() },
     { title: 'Duplicate', icon: 'copy', onClick: () => createTab({ url: tab.url, private: tab.private, index: i + 1 }) },
     { title: tab.muted ? 'Unmute tab' : 'Mute tab', icon: tab.muted ? 'volume-2' : 'volume-x', onClick: () => toggleMute(tab) },
+    { title: 'Keep this tab awake', icon: 'ram', checked: tab.keepAwake, onClick: () => { tab.keepAwake = !tab.keepAwake; } },
     { title: 'Bookmark tab', icon: 'bookmark-plus', onClick: () => addBookmark(tab), disabled: isInternal(tab.url) },
     { title: 'Copy link', icon: 'link', onClick: () => navigator.clipboard.writeText(tab.url) },
     '-',
@@ -371,6 +427,8 @@ function prettyUrl(url) {
 }
 
 function updateChrome() {
+  $('btn-ram').classList.toggle('is-active', state.settings.ultraSaver);
+  $('btn-ram').setAttribute('aria-pressed', state.settings.ultraSaver);
   const tab = activeTab();
   if (!tab) return;
   const input = $('address');
@@ -423,6 +481,7 @@ function renderStatusBar() {
   if (tab?.zoom) items.push(item('search', `${Math.round(1.2 ** tab.zoom * 100)}%`, () => zoom(0)));
   if (tab?.private) items.push(item('incognito', 'Private'));
   items.push(item(s.adblock.enabled ? 'shield-check' : 'shield-off', s.adblock.enabled ? `${state.totalBlocked.toLocaleString()} blocked` : 'Protection off', (e) => openShieldPopover(e.currentTarget)));
+  if (s.ultraSaver) items.push(item('ram', state.ramUsage ? `${state.ramUsage} MB` : 'RAM Saver', () => openSettings('general'), 'is-good'));
   const vs = state.vpnStatus;
   const vpnText = !s.vpn.enabled ? 'VPN off'
     : vs.state === 'connecting' ? (vs.step === 'download' ? `Setting up VPN ${vs.percent}%` : `VPN connecting ${vs.percent}%`)
@@ -1239,6 +1298,7 @@ const COMMANDS = [
   ['toggle-adblock', 'Toggle ad & tracker blocker', 'shield'],
   ['vpn', 'Open VPN panel', 'globe-lock'],
   ['toggle-vpn', 'Toggle VPN', 'globe-lock'],
+  ['ultra-saver', 'Toggle Ultra RAM Saver', 'ram'],
   ['extensions', 'Show extensions', 'puzzle'],
   ['import', 'Import data from another browser', 'import'],
   ['passwords', 'Open passwords', 'key'],
@@ -1294,6 +1354,7 @@ function runAction(action, anchor) {
     case 'toggle-adblock': return setSettings({ adblock: { enabled: !state.settings.adblock.enabled } }).then((s) => notice(`Ad blocker ${s.adblock.enabled ? 'on' : 'off'}`));
     case 'vpn': return openVpnPopover(anchor);
     case 'toggle-vpn': state.vpnInfo = null; return setSettings({ vpn: { enabled: !state.settings.vpn.enabled } });
+    case 'ultra-saver': return toggleUltraSaver();
     case 'extensions': return openExtensionsPopover(anchor);
     case 'import': return openSettings('import');
     case 'passwords': return openSettings('passwords');
@@ -1374,6 +1435,7 @@ async function boot() {
   state.versions = s.versions;
   state.downloadsDir = s.downloadsDir;
   state.totalBlocked = s.stats.total;
+  state.ultraActive = s.ultraActive;
   document.body.classList.add(`platform-${s.platform}`);
   applyTheme();
   hydrateIcons();
@@ -1398,6 +1460,7 @@ async function boot() {
   L.on.settings((settings) => onSettings(settings));
   L.on.bookmarks((tree) => setBookmarks(tree));
   L.on.fullscreen((on) => document.body.classList.toggle('is-fullscreen', on));
+  L.on.minimized(onMinimized);
   L.on.vpnStatus(onVpnStatus);
   L.on.notice((message) => notice(message, { timeout: 6000 }));
   L.on.guestMousedown(() => { hideSuggestions(); closeFloating(); });
@@ -1430,7 +1493,9 @@ async function boot() {
   } else createTab();
 
   renderSidebar();
-  setInterval(sleepIdleTabs, 60000);
+  setInterval(() => sleepIdleTabs(), 60000);
+  setInterval(refreshRamUsage, 10000);
+  setTimeout(refreshRamUsage, 3000);
   setInterval(closeIdleTabs, 60000);
   // A mouse wheel scrolls the tab strip sideways (trackpads already swipe it).
   $('tabs').addEventListener('wheel', (e) => {
