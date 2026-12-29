@@ -1463,7 +1463,12 @@ async function boot() {
   L.on.minimized(onMinimized);
   L.on.vpnStatus(onVpnStatus);
   L.on.notice((message) => notice(message, { timeout: 6000 }));
-  L.on.guestMousedown(() => { hideSuggestions(); closeFloating(); });
+  L.on.guestMousedown(({ id, x, y }) => {
+    const page = state.tabs.find((t) => t.wcId === id)?.wv?.getBoundingClientRect();
+    if (page && isOnFloating(page.left + x, page.top + y)) return; // meant for the panel above the page
+    hideSuggestions();
+    closeFloating();
+  });
   L.on.vpnBlocked(onVpnBlocked);
   L.on.vpnMisplaced(onVpnMisplaced);
   L.on.updateStatus(onUpdateStatus);

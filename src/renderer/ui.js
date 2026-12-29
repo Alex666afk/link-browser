@@ -74,6 +74,10 @@ let activeFloating = null;
 function closeFloating() {
   if (activeFloating) { activeFloating.close(); activeFloating = null; }
 }
+function isOnFloating(x, y) {
+  const r = activeFloating?.el.getBoundingClientRect();
+  return !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
 function placeFloating(el, anchor) {
   layer().append(el);
   const r = anchor instanceof Element ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
@@ -92,10 +96,14 @@ function openFloating(el, anchor, onClose) {
   placeFloating(el, anchor);
   const outside = (e) => { if (!el.contains(e.target) && !(anchor instanceof Element && anchor.contains(e.target))) closeFloating(); };
   const esc = (e) => { if (e.key === 'Escape') closeFloating(); };
+  // Pages can take the focus on their own (video players do), so that alone doesn't close anything.
+  // Clicking the page does, and so does switching to another app.
+  const blur = () => { if (document.activeElement?.tagName !== 'WEBVIEW' && !el.matches(':hover')) closeFloating(); };
   setTimeout(() => {
+    if (activeFloating?.el !== el) return; // already closed again
     document.addEventListener('mousedown', outside, true);
     document.addEventListener('keydown', esc, true);
-    window.addEventListener('blur', closeFloating);
+    window.addEventListener('blur', blur);
   });
   activeFloating = {
     el,
@@ -104,7 +112,7 @@ function openFloating(el, anchor, onClose) {
       el.remove();
       document.removeEventListener('mousedown', outside, true);
       document.removeEventListener('keydown', esc, true);
-      window.removeEventListener('blur', closeFloating);
+      window.removeEventListener('blur', blur);
       onClose?.();
     },
   };

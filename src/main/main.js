@@ -320,7 +320,7 @@ function setupGuest(contents) {
   contents.on('page-title-updated', () => checkForRobotCheck(true));
 
   // Panels and suggestions close when you click into the page.
-  contents.on('before-mouse-event', (e, mouse) => { if (mouse.type === 'mouseDown') send('guest-mousedown'); });
+  contents.on('before-mouse-event', (e, mouse) => { if (mouse.type === 'mouseDown') send('guest-mousedown', { id: contents.id, x: mouse.x, y: mouse.y }); });
 
   const record = (url) => {
     if (!isPrivate() && /^https?:/.test(url)) store.addHistory(url, contents.getTitle());

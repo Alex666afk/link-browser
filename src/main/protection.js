@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const { app, ipcMain, safeStorage, dialog, BrowserWindow, net } = require('electron');
-const { ElectronBlocker } = require('@ghostery/adblocker-electron');
+const { ElectronBlocker, Request } = require('@ghostery/adblocker-electron');
 const store = require('./store');
 const tor = require('./tor');
 
@@ -18,6 +18,8 @@ let vpnLocation = null; // where the VPN exit is: { ip, city, country, lat, lon,
 const httpsFallback = new Set(); // hosts that failed over HTTPS
 const upgraded = new Set(); // hosts we upgraded to HTTPS
 
+const SCRIPTS_PRELOAD = path.join(__dirname, '..', 'preload', 'blocker.js');
+const scriptPreloads = new Map(); // session -> id of the preload above
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'];
 
 async function loadBlocker(level) {
@@ -42,13 +44,41 @@ async function loadBlocker(level) {
     totalBlocked++;
     onBlocked(request.tabId, seen.size, totalBlocked);
   });
+  hideOnly(b);
   return b;
+}
+
+// Filter lists hide ads with styles and, on sites like YouTube, with small scripts. The library adds
+// both once the page is already running, and puts all scripts in one place, where they clash and most
+// of them fail. So it only does the styles here; src/preload/blocker.js runs the scripts.
+function hideOnly(b) {
+  const getCosmeticsFilters = b.getCosmeticsFilters.bind(b);
+  b.getCosmeticsFilters = (request) => getCosmeticsFilters({ ...request, getInjectionRules: false });
+  b.getPageScripts = (url) => {
+    const { hostname, domain } = Request.fromRawDetails({ url });
+    const { active, scripts } = getCosmeticsFilters({
+      url, hostname, domain,
+      getBaseRules: false, getInjectionRules: true, getExtendedRules: false, getRulesFromHostname: true, getRulesFromDOM: false,
+    });
+    // Each one gets a scope of its own, so they can't overwrite each other's helpers or the page's.
+    return active === false ? [] : scripts.map((script) => `(() => {${script}\n})()`);
+  };
+}
+
+function installPageScripts() {
+  ipcMain.on('adblock:scripts', (e, url) => {
+    let scripts = [];
+    try { if (blockingOn) scripts = blocker.getPageScripts(url); } catch (err) { console.error('[adblock]', err); }
+    e.returnValue = scripts; // the page waits for this, so there is always an answer
+  });
 }
 
 function disableBlocking() {
   if (!blocker || !blockingOn) return;
   for (const ses of sessions) {
     try { blocker.disableBlockingInSession(ses); } catch {}
+    if (scriptPreloads.has(ses)) ses.unregisterPreloadScript(scriptPreloads.get(ses));
+    scriptPreloads.delete(ses);
   }
   for (const ch of COSMETIC_CHANNELS) ipcMain.removeHandler(ch);
   blockingOn = false;
@@ -67,6 +97,7 @@ async function applyAdblock() {
     // The blocker registers global IPC handlers per session; clear them so a second session can register too.
     for (const ch of COSMETIC_CHANNELS) ipcMain.removeHandler(ch);
     blocker.enableBlockingInSession(ses);
+    scriptPreloads.set(ses, ses.registerPreloadScript({ type: 'frame', filePath: SCRIPTS_PRELOAD }));
   }
   blockingOn = true;
 }
@@ -314,6 +345,7 @@ function init(sessionList, blockedCallback, vpnCallback) {
     installPermissionHandler(ses);
   }
   app.on('login', handleProxyLogin);
+  installPageScripts();
   applyProxy();
   applyAdblock().catch((err) => console.error('[adblock]', err));
 }

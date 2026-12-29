@@ -29,5 +29,13 @@
       "New flat icon."
     ],
     "source": "Changes since v1.0.1."
+  },
+  "1.0.3": {
+    "notes": [
+      "Fixed ad blocking on YouTube: videos start straight away, without the ads.",
+      "Ad-blocking scripts now run before the page does, and no longer clash with each other.",
+      "Link Protect and other panels no longer close while you're clicking on them."
+    ],
+    "source": "Changes since v1.0.2, summarized from the shared app commit history."
   }
 }
