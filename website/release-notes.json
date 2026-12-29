@@ -37,5 +37,15 @@
       "Link Protect and other panels no longer close while you're clicking on them."
     ],
     "source": "Changes since v1.0.2, summarized from the shared app commit history."
+  },
+  "1.1.1": {
+    "notes": [
+      "Link for Windows is now written in Rust. The download is about 36 MB instead of 123 MB, and your bookmarks, history, passwords and settings stay when you update.",
+      "Ultra RAM Saver now keeps all of Link under 150 MB. Many features are off while it's on; Link tells you which, and you can turn them back on at any time.",
+      "Videos use much less of your processor while Ultra RAM Saver is on.",
+      "The VPN is built in, with nothing extra to download.",
+      "For Windows only. Mac and Linux stay on the version before for now."
+    ],
+    "source": "Changes since v1.0.3."
   }
 }

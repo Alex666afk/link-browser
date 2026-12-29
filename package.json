@@ -1,114 +1,13 @@
 {
   "name": "link-browser",
   "productName": "Link",
-  "version": "1.0.3",
-  "description": "Link — a private, extensible web browser with an Obsidian-style interface",
-  "author": "Link",
-  "main": "src/main/main.js",
-  "scripts": {
-    "start": "electron .",
-    "dist": "electron-builder --win nsis portable",
-    "dist:win": "electron-builder --win nsis portable",
-    "dist:mac": "electron-builder --mac dmg zip --x64 --arm64",
-    "dist:linux": "electron-builder --linux AppImage deb --x64",
-    "website:releases": "node scripts/prepare-website-releases.mjs --sync",
-    "website:check": "node scripts/verify-website.mjs"
-  },
+  "version": "1.1.1",
+  "description": "Only for the website's scripts. Link itself is written in Rust: see Cargo.toml.",
   "license": "MIT",
   "private": true,
-  "dependencies": {
-    "@ghostery/adblocker-electron": "^2.20.3",
-    "adm-zip": "^0.6.1",
-    "electron-updater": "^6.8.11",
-    "sql.js": "^1.15.2"
-  },
-  "devDependencies": {
-    "electron": "42.11.18",
-    "electron-builder": "^26.18.0"
-  },
-  "build": {
-    "appId": "app.link.browser",
-    "productName": "Link",
-    "directories": {
-      "output": "dist"
-    },
-    "publish": {
-      "provider": "github",
-      "owner": "Alex666afk",
-      "repo": "link-browser"
-    },
-    "files": [
-      "src/**/*",
-      "assets/**/*",
-      "package.json"
-    ],
-    "electronFuses": {
-      "runAsNode": false,
-      "enableCookieEncryption": true,
-      "enableNodeOptionsEnvironmentVariable": false,
-      "enableNodeCliInspectArguments": false,
-      "enableEmbeddedAsarIntegrityValidation": true,
-      "onlyLoadAppFromAsar": true
-    },
-    "asarUnpack": [
-      "node_modules/sql.js/dist/*.wasm"
-    ],
-    "win": {
-      "icon": "assets/icon-1024.png",
-      "target": [
-        "nsis",
-        "portable"
-      ]
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "Link",
-      "artifactName": "Link-Setup-${version}.${ext}"
-    },
-    "portable": {
-      "artifactName": "Link-Portable-${version}.${ext}"
-    },
-    "protocols": [
-      {
-        "name": "Web page",
-        "schemes": [
-          "http",
-          "https"
-        ]
-      }
-    ],
-    "mac": {
-      "icon": "assets/icon-1024.png",
-      "category": "public.app-category.productivity",
-      "target": [
-        "dmg",
-        "zip"
-      ],
-      "artifactName": "Link-${version}-mac-${arch}.${ext}",
-      "darkModeSupport": true,
-      "extendInfo": {
-        "NSCameraUsageDescription": "Websites you allow can use your camera.",
-        "NSMicrophoneUsageDescription": "Websites you allow can use your microphone.",
-        "NSLocationUsageDescription": "Websites you allow can see your location.",
-        "NSAppleEventsUsageDescription": "Link reads the tabs open in Safari when you ask it to bring them over."
-      },
-      "identity": "-",
-      "hardenedRuntime": false
-    },
-    "linux": {
-      "target": ["AppImage", "deb"],
-      "category": "Network",
-      "maintainer": "Link contributors",
-      "executableName": "link",
-      "icon": "assets/icon-1024.png",
-      "artifactName": "Link-${version}-linux-${arch}.${ext}"
-    },
-    "dmg": {
-      "title": "Link ${version}"
-    }
+  "scripts": {
+    "website:releases": "node scripts/prepare-website-releases.mjs --sync",
+    "website:check": "node scripts/verify-website.mjs"
   },
   "repository": {
     "type": "git",

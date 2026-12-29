@@ -1,45 +1,58 @@
 # Link
 
-A private, extensible web browser with an Modern-style interface, built on Chromium (Electron).
+A private web browser for Windows, written in Rust. Pages are shown by Microsoft's WebView2; everything around them, from the tabs to the ad blocker and the VPN, is Link's own Rust code.
+
+Link for Mac and Linux is still the older Electron version. Its source is at the tag [`v1.0.3`](https://github.com/Alex666afk/link-browser/tree/v1.0.3).
 
 ## Install
 
-Download the latest version from the [Releases page](https://github.com/Alex666afk/link-browser/releases/latest).
+Download the latest version from the [Releases page](https://github.com/Alex666afk/link-browser/releases/latest) or from [link.northwire.app](https://link.northwire.app).
 
-**Windows:** run `Link-Setup-x.y.z.exe` to install with Start-menu and desktop shortcuts, or run `Link-Portable-x.y.z.exe` without installing anything. Windows SmartScreen may warn that the app is unrecognized. Click **More info → Run anyway**.
+**Windows 10 and 11:** run `Link-Setup-x.y.z.exe` to install Link, or `Link-Portable-x.y.z.exe` to run it without installing. Windows SmartScreen may warn that the app is unrecognized. Click **More info → Run anyway**. If you had the Electron version, the installer replaces it and keeps your bookmarks, history, passwords and settings.
 
-**macOS:** download `Link-x.y.z-mac-arm64.dmg` for Apple-silicon Macs (M1 and later) or `Link-x.y.z-mac-x64.dmg` for Intel Macs, open it, and drag Link into Applications. Link isn't notarized by Apple, so the first time you open it macOS will say it can't verify the app. To open it, either
-- open **System Settings → Privacy & Security** and click **Open Anyway** next to Link, or
-- run `xattr -cr /Applications/Link.app` in Terminal once.
+**macOS (1.0.1):** download `Link-1.0.1-mac-arm64.dmg` for Apple-silicon Macs or `Link-1.0.1-mac-x64.dmg` for Intel Macs, open it, and drag Link into Applications. Link isn't notarized by Apple, so the first time you have to allow it: open **System Settings → Privacy & Security** and click **Open Anyway** next to Link.
 
-The Windows and Mac apps are built from the same code and have the same features.
-
-## Develop
-
-```
-npm install
-npm start          # run from source
-npm run dist:win   # Windows installer + portable .exe into dist/
-npm run dist:mac   # macOS .dmg + .zip (Intel and Apple silicon); must be run on a Mac
-```
-
-Pushing a tag like `v1.0.1` makes GitHub Actions build both the Windows and macOS apps and attach them to a release.
+**Linux (1.0.3):** install the `.deb`, or make the `.AppImage` executable and run it.
 
 ## Features
 
-- **Link Search**: Link's own search engine and the default. It's built in, so there's nothing to set up. It shows ad-free web results, a knowledge panel, related searches and matches from your own bookmarks and history, and it goes through the VPN when that's on.
-- **Live cards in Link Search**: interactive cards appear above the results for searches like `where am i` (map of your location), `map of paris`, `timer 10 min`, `stopwatch`, `12*(3+4)`, `10 km to miles`, `100 usd to eur`, `weather in tokyo`, `time in london`, `define serendipity`, `flip a coin`, `roll a dice`, `random number`, `generate password` and `#ff8800`.
-- **Other search engines**: 12 more built in (DuckDuckGo, Google, Brave, Bing, Startpage, Ecosia, Qwant, Mojeek, Yahoo, YouTube, Wikipedia, GitHub), plus your own custom engines. Switch with one click from the engine button in the address bar, or search once with any engine using the logos under the suggestions.
-- **Link Protect**: ad, tracker and malware blocking (EasyList, EasyPrivacy, uBlock Origin lists), optional cookie-banner blocking, HTTPS-only mode, Global Privacy Control, WebRTC leak protection and permission prompts.
-- **VPN**: Link VPN is built in and free, with nothing to install. The first time you turn it on, Link downloads a Tor client from torproject.org, checks it against Tor's published checksum, and runs it in the background until Link quits. You can also use your own VPN provider's SOCKS5/HTTPS server. Either way, pages stop loading if the VPN drops, so your real IP never leaks. With Link VPN you can pick the country websites see you in. While the VPN is on, sites can't get your device's location and see the VPN country's time zone, and Google searches that hit Google's "I'm not a robot" wall open in Link Search instead.
-- **Chrome extensions**: install from the Chrome Web Store ("Add to Link" button on extension pages), load unpacked folders, or import the ones you have in Chrome, Edge or Brave.
-- **Import**: bookmarks, history and extensions from Chrome, Edge, Brave, Opera, Opera GX, Vivaldi, Arc, Chromium and Firefox. Bookmark HTML files from any browser. Password CSV exports from any browser, stored encrypted with your OS keychain.
-- Vertical-tab-style sidebar (bookmarks, tabs, history, downloads), a command palette (`Ctrl+P`), a quick switcher (`Ctrl+E`), private tabs, find in page, zoom, an Ultra RAM Saver button (tabs sleep seconds after you leave them and come back where you were), and light, dark and system themes with an accent color.
+- **Link Search**: Link's own search page and the default. It shows ad-free web results, related searches and matches from your own bookmarks and history, and it goes through the VPN when that's on.
+- **Live cards in Link Search**: cards appear above the results for searches like `map of paris`, `timer 10 min`, `12*(3+4)`, `10 km to miles`, `weather in tokyo`, `define serendipity` and `flip a coin`.
+- **Other search engines**: 12 more built in, plus your own.
+- **Link Protect**: blocks ads (also on YouTube), trackers and cookie banners. HTTPS upgrades, Global Privacy Control, WebRTC leak protection and permission prompts.
+- **VPN**: built in and free, through the Tor network, with a choice of country. You can also use your own SOCKS5 or HTTPS server. Pages stop loading if the VPN drops, so your real IP address doesn't leak.
+- **Ultra RAM Saver**: keeps all of Link under 150 MB, whatever you open. Many features are off while it's on, and Link tells you which before it starts.
+- **Chrome extensions**: from the Chrome Web Store ("Add to Link" in the address bar) or an unpacked folder.
+- **Import**: bookmarks, history, cookies and extensions from other browsers, and passwords from exported files.
+- A sidebar with tabs, bookmarks, history and downloads, a command palette, private tabs, a password manager, video downloads, find in page, zoom, and light, dark and system themes with an accent color.
+
+## Build
+
+You need Windows, Rust with the `x86_64-pc-windows-gnu` toolchain, and `windres` (it comes with MinGW-w64).
+
+```
+cargo test
+cargo build --release
+sh tools/pack.sh target/release/link.exe out
+```
+
+The result in `out/` is the installer, the portable version and `latest.yml`, which Link reads to find updates.
+
+## Release
+
+1. Set the version in `Cargo.toml` and write `notes/<version>.md`.
+2. Push a tag such as `v1.1.1`. GitHub builds it and publishes it as a preview, which nobody is updated to yet.
+3. Try the files. Then put the version in `.github/live` and push: now it's the latest version, and Link updates to it.
 
 ## Layout
 
-- `src/main/`: main process (window, sessions, protection, extensions, importer, passwords, storage)
-- `src/preload/shell.js`: safe bridge between the UI and the main process
-- `src/renderer/`: browser UI
-- `src/pages/`: the `link://newtab` start page
-- `assets/`: app icon (`icon.svg` is the source) and bundled search-engine logos
+- `src/main.rs`, `app.rs`, `view.rs`, `settings.rs`, `theme.rs`: the window and everything in it
+- `src/engine.rs`: pages and tabs, through WebView2
+- `src/block.rs`, `vpn.rs`, `vault.rs`, `extensions.rs`, `import.rs`: blocking, VPN, passwords and cookies, extensions, imports
+- `src/cap.rs`, `light.rs`: Ultra RAM Saver
+- `src/install.rs`: installing, updating and removing
+- `website/`: an older website for Link
+
+## License
+
+MIT. The open-source software built into Link and its licenses are listed in [THIRD-PARTY.txt](THIRD-PARTY.txt).
