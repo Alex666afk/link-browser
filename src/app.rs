@@ -41,6 +41,13 @@ const CONNECTED: Duration = Duration::from_secs(3 * 60);
 const TIP_AGAIN: u64 = 3_600_000;
 pub const TIP_NOT_NOW: u64 = 86_400_000;
 
+/// Ultra RAM Saver also gets the tabs ready that you had open before, one by one: they load out of sight and are frozen.
+/// Not more than this many, not while there's little room, and not while a game or film fills the screen.
+const MOST_READY: usize = 12;
+const ROOM_TO_READY: u64 = 700;
+const READY_PAUSE: Duration = Duration::from_secs(4);
+/// A page that's just loaded still puts itself together for a moment.
+const SETTLE: Duration = Duration::from_secs(3);
 fn keep_left() -> u64 {
     #[cfg(feature = "testing")]
     if let Some(mb) = std::env::var("LINK_KEEP_LEFT").ok().and_then(|v| v.parse().ok()) { return mb; }
@@ -74,6 +81,11 @@ pub struct Tab {
     /// Its page is stopped as it is; `put_away` is what's needed to load it again, should it have to close.
     pub frozen: bool,
     put_away: Option<Snapshot>,
+    /// It had a page since Link started, or at least tried to.
+    tried: bool,
+    /// Link loads it by itself, so it's ready when you go to it.
+    by_itself: bool,
+    loaded_at: Option<Instant>,
     fresh: bool,
     pub last_active: Instant,
     /// The tab this one was opened from, if they may still talk to each other: until when.
@@ -199,6 +211,8 @@ pub struct App {
     waiting_since: Option<Instant>,
     show_last: Option<(TabId, Instant)>,
     minimized: Option<Instant>,
+    /// When Link last loaded a tab by itself.
+    readied: Instant,
     checked: Instant,
     checked_ram: Instant,
     high_ram: u8,
@@ -241,7 +255,7 @@ impl App {
             installing: false, synced: false, extension_page: None, extension_rect: None, measure_at: vec![], pictures: HashMap::new(), overlay: Overlay::None, update: Update::Unknown, look_at: crate::install::installed().map(|_| now + Duration::from_secs(12)), vpn: vpn::state(), palette: Palette::default(), notices: vec![], find: None, asks: vec![], answers: HashMap::new(), window_title: String::new(),
             downloads: vec![], stopped: Default::default(), videos: 0, query: String::new(), renaming: None, ultra_question: None, collapsed: Default::default(), hover: String::new(), fullscreen: false, ram: Ram::default(), tab_scroll: 0.0, shown_tab: 0,
             start_query: String::new(), settings_page: 0, page_size: [1000, 700], running, restarting: None, restart: false, jobs: channel(), next: 1, opened: vec![], last_opened: (0, 0), waiting: 0,
-            waiting_since: None, show_last: None, minimized: None, checked: now, checked_ram: now, high_ram: 0, page_focus: false, gave_focus: None, popup_shown: None, ctx,
+            waiting_since: None, show_last: None, minimized: None, readied: now, checked: now, checked_ram: now, high_ram: 0, page_focus: false, gave_focus: None, popup_shown: None, ctx,
         };
         let saved: Vec<_> = saved.into_iter().filter(|t| !t.url.is_empty()).collect();
         if saved.is_empty() || (saved.len() == 1 && saved[0].url.starts_with(NEWTAB)) {
@@ -288,7 +302,7 @@ impl App {
         let at = o.index.unwrap_or_else(|| after.map_or(self.tabs.len(), |i| i + 1)).min(self.tabs.len());
         self.tabs.insert(at, Tab {
             id, title, private: o.private, page: None, loading: false, failed: false, audible: false, quiet_since: None, muted: false, keep_awake: false, zoom: 1.0, blocked: 0, problem: None, search: None, can_back: false,
-            can_forward: false, older: vec![], newer: vec![], scroll: 0.0, frozen: false, put_away: None, fresh: true, last_active: Instant::now(), asked: None, icon: None, url: o.url,
+            can_forward: false, older: vec![], newer: vec![], scroll: 0.0, frozen: false, put_away: None, tried: false, by_itself: false, loaded_at: None, fresh: true, last_active: Instant::now(), asked: None, icon: None, url: o.url,
             opened_by: o.from.map(|t| (t, (!o.opener.as_ref().is_some_and(|w| w.is_window)).then(|| Instant::now() + CONNECTED))),
         });
         if behind { self.last_opened = (self.active, id); }
@@ -338,6 +352,8 @@ impl App {
         let page = self.engine.open(id, &tab.url, tab.private, size, Snapshot { scroll: tab.scroll, ..Default::default() }, opener);
         tab.scroll = 0.0;
         tab.fresh = true;
+        tab.tried = true;
+        tab.loaded_at = None;
         tab.loading = true;
         tab.page = Some(page);
     }
@@ -356,6 +372,7 @@ impl App {
         self.wake(id);
         let tab = self.tab_mut(id).unwrap();
         tab.last_active = Instant::now();
+        if std::mem::take(&mut tab.by_itself) && let Some(p) = &tab.page { p.seen(tab.muted); }
         if tab.is_new() { self.focus_address = true; } else { self.focus_page(); }
         self.save_session();
         self.ctx.request_repaint();
@@ -535,7 +552,7 @@ impl App {
         self.store.save(false);
         if self.store.unsaved() { self.ctx.request_repaint_after(Duration::from_millis(450)); }
         let (awake, frozen) = (self.tabs.iter().filter(|t| t.page.is_some() && !t.frozen).count(), self.tabs.iter().any(|t| t.frozen));
-        self.ctx.request_repaint_after(Duration::from_secs(if ultra && awake > 1 { 2 } else if frozen { 10 } else { 30 }));
+        self.ctx.request_repaint_after(Duration::from_secs(if ultra && awake > 1 { 2 } else if ultra && self.next_to_ready().is_some() { 3 } else if frozen { 10 } else { 30 }));
     }
 
     fn on_job(&mut self, job: Job) {
@@ -615,12 +632,13 @@ impl App {
                 if host(&url) != host(&tab.url) { tab.icon = None; self.asks.retain(|(t, _)| *t != id); }
                 if !std::mem::replace(&mut tab.fresh, false) && url != tab.url { tab.newer.clear(); }
                 tab.url = url.clone();
-                if !tab.private && url.starts_with("http") { let title = if tab.title == title_for(&url) { String::new() } else { tab.title.clone() }; self.store.visited(&url, &title); }
+                if !tab.private && !tab.by_itself && url.starts_with("http") { let title = if tab.title == title_for(&url) { String::new() } else { tab.title.clone() }; self.store.visited(&url, &title); }
                 self.save_session();
             }
             Event::Loading(on) => tab.loading = on,
             Event::Loaded(ok) => {
                 tab.failed = !ok;
+                tab.loaded_at = Some(Instant::now());
                 let url = tab.url.clone();
                 if !ok && let (Some(plain), Some(p)) = (self.blocker.downgrade(&url), &tab.page) { p.go(&plain); }
             }
@@ -694,7 +712,7 @@ impl App {
     fn can_sleep(&self, i: usize) -> bool {
         let t = &self.tabs[i];
         let ultra = self.store.settings.ultra_saver;
-        if (!ultra && !self.store.settings.memory_saver) || !t.page.as_ref().is_some_and(Page::is_ready) || t.frozen || (t.private && !ultra) || t.plays() || t.loading || t.keep_awake { return false; }
+        if (!ultra && !self.store.settings.memory_saver) || !t.page.as_ref().is_some_and(Page::is_ready) || t.frozen || (t.private && !ultra) || t.plays() || t.loading || t.keep_awake || (ultra && t.loaded_at.is_some_and(|l| l.elapsed() < SETTLE)) { return false; }
         // A sign-in window still has to tell this page how it went.
         if self.tabs.iter().any(|c| c.page.is_some() && c.opened_by.is_some_and(|(by, until)| by == t.id && until.is_none_or(|u| u > Instant::now()))) { return false; }
         if t.id == self.active { return ultra && self.minimized.is_some_and(|m| m.elapsed() >= MINIMIZED_SLEEP_AFTER); }
@@ -709,11 +727,27 @@ impl App {
         // One at a time, as it takes a moment until Windows has the memory back.
         let frozen = self.tabs.iter().filter(|t| t.frozen).count();
         if frozen > 0 && (frozen > MOST_FROZEN || ram::left() < keep_left()) && let Some(t) = self.tabs.iter_mut().filter(|t| t.frozen && !t.private && t.id != self.active).min_by_key(|t| t.last_active) && let Some(snap) = t.put_away.take() { t.sleep(snap); }
+        self.get_ready();
         let limit = Duration::from_secs(self.store.settings.close_idle_after * 60);
         if !limit.is_zero() {
             let old: Vec<TabId> = self.tabs.iter().filter(|t| t.id != self.active && !t.private && !t.plays() && !t.keep_awake && t.last_active.elapsed() > limit).map(|t| t.id).collect();
             for id in old { self.close(id); }
         }
+    }
+    /// The tab nearest to the one you're in that hasn't loaded yet.
+    fn next_to_ready(&self) -> Option<TabId> {
+        if !self.store.settings.ultra_saver || self.restarting.is_some() || self.tabs.iter().filter(|t| t.frozen).count() >= MOST_READY { return None; }
+        let at = self.index_of(self.active).unwrap_or(0);
+        self.tabs.iter().enumerate().filter(|(_, t)| t.waits() && !t.tried && t.id != self.active).min_by_key(|(i, _)| i.abs_diff(at)).map(|(_, t)| t.id)
+    }
+    fn get_ready(&mut self) {
+        if self.readied.elapsed() < READY_PAUSE || self.minimized.is_some() || self.tabs.iter().any(|t| t.loading) { return; }
+        let Some(id) = self.next_to_ready() else { return };
+        if ram::left() < keep_left() + ROOM_TO_READY || crate::system::screen_is_taken() { return; }
+        self.readied = Instant::now();
+        if let Some(t) = self.tab_mut(id) { t.by_itself = true; }
+        self.wake(id);
+        if let Some(p) = self.tab_mut(id).and_then(|t| t.page.as_ref()) { p.rehearse(); }
     }
     /// Starts the web engine again with the current settings. Tabs come back where they were, private ones
     /// too, though they're signed out: that is only ever kept in the engine's memory.
@@ -726,7 +760,7 @@ impl App {
         let Some(since) = self.restarting else { return };
         let waiting = self.tabs.iter().any(|t| t.page.as_ref().is_some_and(Page::is_ready));
         if waiting && since.elapsed() < Duration::from_millis(1500) { return self.ctx.request_repaint_after(Duration::from_millis(50)); }
-        for t in &mut self.tabs { t.page = None; t.frozen = false; t.loading = false; t.can_back = false; t.can_forward = false; t.audible = false; }
+        for t in &mut self.tabs { t.page = None; t.frozen = false; t.tried = false; t.loading = false; t.can_back = false; t.can_forward = false; t.audible = false; }
         self.extension_page = None;
         self.synced = false;
         self.running = engine_options(&self.store, self.colors.dark);

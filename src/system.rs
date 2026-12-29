@@ -97,6 +97,14 @@ pub fn offer_as_default() -> bool {
     ok
 }
 
+/// Is a game, film or presentation filling the screen right now?
+pub fn screen_is_taken() -> bool {
+    use windows::Win32::UI::Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+    #[cfg(feature = "testing")]
+    if let Ok(s) = std::env::var("LINK_SCREEN") { return s == "taken"; }
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| [QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN].contains(&s))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

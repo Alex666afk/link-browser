@@ -39,6 +39,21 @@ pub const SCRIPT: &str = r"(() => {
   }, true);
 })();";
 
+/// Without Ultra RAM Saver: YouTube likes to send AV1, which many graphics cards can't decode, and then the processor does it.
+/// So it's told not to, and the same goes for VP9 if this card can't do that either. H.264 is always there. (The card is only
+/// asked about VP9: every card with AV1 has it too, and the engine can take seconds to answer for AV1.)
+pub const SMOOTH: &str = r#"(() => {
+  if (!/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname) || !window.MediaCapabilities || !window.MediaSource) return;
+  const info = MediaCapabilities.prototype.decodingInfo, can = MediaSource.isTypeSupported, play = HTMLMediaElement.prototype.canPlayType;
+  let hard = /av01/i;
+  const no = (type) => hard.test(type || '');
+  info.call(navigator.mediaCapabilities, { type: 'media-source', video: { contentType: 'video/webm; codecs="vp09.00.41.08"', width: 1920, height: 1080, bitrate: 5e6, framerate: 60 } })
+    .then((r) => { if (!r.supported || !r.powerEfficient) hard = /av01|vp0?9/i; }, () => {});
+  MediaSource.isTypeSupported = (type) => !no(type) && can.call(MediaSource, type);
+  HTMLMediaElement.prototype.canPlayType = function (type) { return no(type) ? '' : play.call(this, type); };
+  MediaCapabilities.prototype.decodingInfo = function (what) { return no(what?.video?.contentType) ? Promise.resolve({ supported: false, smooth: false, powerEfficient: false }) : info.call(this, what); };
+})();"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;

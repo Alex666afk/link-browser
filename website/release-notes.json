@@ -47,5 +47,15 @@
       "For Windows only. Mac and Linux stay on the version before for now."
     ],
     "source": "Changes since v1.0.3."
+  },
+  "1.1.2": {
+    "notes": [
+      "With Ultra RAM Saver on, tabs you leave are frozen instead of closed. When you go back they're there right away, just as you left them, and Link still stays under 150 MB.",
+      "The tabs you had open before get ready by themselves after Link starts, one at a time, so they open right away too.",
+      "YouTube uses much less of your processor, also without Ultra RAM Saver: in our test, a 1080p60 video went from about 16% to 4%.",
+      "Private tabs are frozen too, and never closed.",
+      "For Windows only. Mac and Linux stay on the version before for now."
+    ],
+    "source": "Changes since v1.1.1."
   }
 }

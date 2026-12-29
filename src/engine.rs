@@ -358,7 +358,7 @@ impl Engine {
         let shared = Rc::new(Shared {
             id, host, private, live: RefCell::new(None), closed: Cell::new(false), visible: Cell::new(false), blocked: Cell::new(0),
             url: RefCell::new(url.to_owned()), wanted: RefCell::new(Some(url.to_owned())), middle: RefCell::new(None), scroll: Cell::new(back_to.scroll),
-            scripts: Default::default(), late: Default::default(), turn: Cell::new(0), stopped: Cell::new(false), is_window: opener.as_ref().is_some_and(|o| o.is_window), replaced: Cell::new(0), own: Cell::new(false), unsent: Default::default(), players: Default::default(), started: Cell::new(false), frozen: Cell::new(false), find: RefCell::new(None), opener: RefCell::new(opener), ready: Default::default(), escape: self.escape.clone(),
+            scripts: Default::default(), late: Default::default(), turn: Cell::new(0), stopped: Cell::new(false), is_window: opener.as_ref().is_some_and(|o| o.is_window), replaced: Cell::new(0), own: Cell::new(false), unsent: Default::default(), players: Default::default(), started: Cell::new(false), rehearsing: Cell::new(false), alone: Cell::new(false), alone_script: Default::default(), frozen: Cell::new(false), find: RefCell::new(None), opener: RefCell::new(opener), ready: Default::default(), escape: self.escape.clone(),
         });
         if !private && id != 0 && id != EXTENSION_PAGE { self.pages.borrow_mut().push(Rc::downgrade(&shared)); }
         let (events, blocker, dark, downloads) = (self.events.clone(), self.blocker.clone(), self.dark.clone(), self.downloads_dir.clone());
@@ -410,6 +410,11 @@ struct Shared {
     players: RefCell<Vec<String>>,
     /// Its first page is on its way. Until then `wanted` can still change.
     started: Cell<bool>,
+    /// It draws itself as if you saw it, while its window is hidden.
+    rehearsing: Cell<bool>,
+    /// Link loaded it by itself and you haven't seen it: it makes no sound and plays nothing. The engine's name for the script.
+    alone: Cell<bool>,
+    alone_script: RefCell<String>,
     /// Stopped as it is, until you go back to it.
     frozen: Cell<bool>,
     find: RefCell<Option<ICoreWebView2Find>>,
@@ -464,6 +469,7 @@ impl Page {
             *self.holes.borrow_mut() = holes;
         }
         let was = self.shared.visible.replace(true);
+        self.shared.rehearsing.set(false);
         if !was {
             unsafe {
                 let _ = ShowWindow(self.shared.host, SW_SHOWNA);
@@ -475,8 +481,22 @@ impl Page {
     fn fit(&self, w: i32, h: i32) {
         if let Some(c) = self.controller() { unsafe { let _ = c.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h }); } }
     }
+    /// Lets the page believe you see it. Many only put themselves together, or fade in, once they're visible.
+    pub fn rehearse(&self) {
+        self.shared.rehearsing.set(true);
+        self.shared.alone.set(true);
+        if let Some(c) = self.controller() { unsafe { let _ = c.SetIsVisible(true); } }
+    }
+    /// You go to a page Link loaded by itself: from now on it may play and make sounds.
+    pub fn seen(&self, muted: bool) {
+        if !self.shared.alone.replace(false) { return; }
+        let key = self.shared.alone_script.take();
+        if let Some(v) = self.view() && !key.is_empty() { unsafe { let _ = v.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(key)); } }
+        self.run("window.__linkSeen = 1", |_| {});
+        self.mute(muted);
+    }
     pub fn hide(&self) {
-        if self.shared.visible.replace(false) {
+        if self.shared.rehearsing.replace(false) | self.shared.visible.replace(false) {
             unsafe {
                 if let Some(c) = self.controller() { let _ = c.SetIsVisible(false); }
                 let _ = ShowWindow(self.shared.host, SW_HIDE);
@@ -627,6 +647,16 @@ const PAGE_SCRIPT: &str = r#"(() => {
   Object.defineProperty(window, '__linkTyped', { get: () => typed, enumerable: false });
 })()"#;
 
+/// In pages Link loads by itself: videos stay paused at the start until you see the page, then the ones it wanted to play go on.
+const ALONE_SCRIPT: &str = r#"(() => {
+  let seen = false, hid = false;
+  const held = new Set();
+  const see = () => { if (seen) return; seen = true; for (const m of held) m.play().catch(() => {}); held.clear(); };
+  Object.defineProperty(window, '__linkSeen', { set: see, enumerable: false });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) hid = true; else if (hid) see(); });
+  addEventListener('play', (e) => { const m = e.target; if (!seen && m instanceof HTMLMediaElement) { held.add(m); m.pause(); } }, true);
+})()"#;
+
 fn profile(v: &ICoreWebView2) -> windows::core::Result<ICoreWebView2Profile> { unsafe { v.cast::<ICoreWebView2_13>()?.Profile() } }
 fn text(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
     let mut p = PWSTR::null();
@@ -697,8 +727,8 @@ unsafe fn connect(env: &ICoreWebView2Environment, controller: &ICoreWebView2Cont
     if let Some(cap) = cap {
         let mut pid = 0;
         if view.BrowserProcessId(&mut pid).is_ok() { cap.adopt(pid); }
-        view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(crate::light::SCRIPT), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
     }
+    view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(if low { crate::light::SCRIPT } else { crate::light::SMOOTH }), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
 
     let settings = view.Settings()?;
     settings.SetIsStatusBarEnabled(false)?;
@@ -983,10 +1013,18 @@ unsafe fn connect(env: &ICoreWebView2Environment, controller: &ICoreWebView2Cont
     let mut rect = RECT::default();
     GetClientRect(shared.host, &mut rect)?;
     controller.SetBounds(rect)?;
-    controller.SetIsVisible(shared.visible.get())?;
+    controller.SetIsVisible(shared.visible.get() || shared.rehearsing.get())?;
     events.push(id, Event::Ready);
     let jobs = std::mem::take(&mut *shared.ready.borrow_mut());
     jobs.into_iter().for_each(|job| job(&view));
+    if shared.alone.get() {
+        if let Ok(v) = view.cast::<ICoreWebView2_8>() { v.SetIsMuted(true)?; }
+        let (v, s) = (view.clone(), shared.clone());
+        view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(ALONE_SCRIPT), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, key| {
+            if s.alone.get() { *s.alone_script.borrow_mut() = key; } else { let _ = v.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(key)); }
+            Ok(())
+        })))?;
+    }
     // The first page waits until Link's own scripts are in place. A quick one would be there before them.
     let (v, s, b, e) = (view.clone(), shared.clone(), blocker.clone(), events.clone());
     view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(PAGE_SCRIPT), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, _| {
