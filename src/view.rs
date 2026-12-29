@@ -1081,7 +1081,7 @@ const ULTRA_OFF: &[&str] = &[
     "Extensions",
     "3D graphics on websites",
     "Animations and smooth scrolling",
-    "Tabs in the background: they sleep, unless they play sound",
+    "Tabs in the background: they’re frozen until you go back, unless they play sound",
     "Videos inside other sites, until you click them",
     "High video quality: videos start in 480p at most",
 ];

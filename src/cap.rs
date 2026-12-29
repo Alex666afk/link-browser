@@ -27,6 +27,8 @@ const GROWING: u32 = 40;
 const CALM: u32 = 150;
 /// And after somebody gave their memory back, as much of it returns right away.
 const AT_ONCE: u32 = 10;
+/// How long it looks that often after you went back to a frozen tab, in milliseconds.
+const HURRY: u64 = 1500;
 /// Room for the shared code that returns with it.
 const CODE: f64 = 12.0;
 /// The window itself: while nothing in it changes, and while it's being used.
@@ -45,7 +47,7 @@ unsafe extern "system" {
 const NEW_PROCESS: u32 = 6;
 const WAKE: u32 = u32::MAX;
 
-pub struct Cap { on: AtomicBool, vpn: AtomicBool, drawn: AtomicU64, engine: AtomicU32, started: AtomicBool, since: Instant, port: Port }
+pub struct Cap { on: AtomicBool, vpn: AtomicBool, drawn: AtomicU64, hurry: AtomicU64, engine: AtomicU32, started: AtomicBool, since: Instant, port: Port }
 struct Port(HANDLE);
 unsafe impl Send for Port {}
 unsafe impl Sync for Port {}
@@ -53,7 +55,7 @@ unsafe impl Sync for Port {}
 impl Cap {
     pub fn new() -> Arc<Self> {
         let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, HANDLE::default(), 0, 1) };
-        Arc::new(Self { on: AtomicBool::new(false), vpn: AtomicBool::new(false), drawn: AtomicU64::new(0), engine: AtomicU32::new(0), started: AtomicBool::new(false), since: Instant::now(), port: Port(port) })
+        Arc::new(Self { on: AtomicBool::new(false), vpn: AtomicBool::new(false), drawn: AtomicU64::new(0), hurry: AtomicU64::new(0), engine: AtomicU32::new(0), started: AtomicBool::new(false), since: Instant::now(), port: Port(port) })
     }
     pub fn set(self: &Arc<Self>, on: bool, vpn: bool) {
         // To see what the limit itself costs.
@@ -66,6 +68,8 @@ impl Cap {
     }
     /// The window is being drawn, so it needs more for a moment.
     pub fn drawn(&self) { if self.on.load(Relaxed) && self.now() > self.drawn.swap(self.now(), Relaxed) + 1000 { self.wake(); } }
+    /// You're going back to a frozen tab: its memory has to return right away.
+    pub fn hurry(&self) { if self.on.load(Relaxed) { self.hurry.store(self.now(), Relaxed); self.wake(); } }
     /// The web engine's main program. Everything it starts is limited from its first moment.
     pub fn adopt(&self, pid: u32) { if self.engine.swap(pid, Relaxed) != pid { self.wake(); } }
     fn now(&self) -> u64 { self.since.elapsed().as_millis() as u64 + 2000 }
@@ -103,7 +107,9 @@ impl Cap {
             }
             all.retain(|_, p| p.look());
             let mut used: f64 = all.values().map(|p| p.own).sum();
-            every = if used > before + 0.5 || used > goal - TIGHT { GROWING } else { CALM };
+            let hurry = self.now() < self.hurry.load(Relaxed) + HURRY;
+            every = if hurry { AT_ONCE } else if used > before + 0.5 || used > goal - TIGHT { GROWING } else { CALM };
+            let (tight, roomy) = if hurry { (ROOMY, ROOMY * 2.0) } else { (TIGHT, ROOMY) };
             before = used;
             let link = if self.now() < self.drawn.load(Relaxed) + 1500 { DRAWING } else { RESTING } + if self.vpn.load(Relaxed) { VPN } else { 0.0 };
             let me = std::process::id();
@@ -112,19 +118,20 @@ impl Cap {
             // While there's room nobody is touched: a program that has to fetch its memory back keeps the processor busy.
             // Once it's tight, whoever is furthest over their share gives back all of it, and only what they really
             // use returns, which takes a few milliseconds. Programs that do nothing go first, as their share is tiny.
-            if used > goal - TIGHT {
-                while used > goal - ROOMY {
-                    let Some(p) = all.values_mut().filter(|p| p.own > 1.5).max_by(|a, b| a.over().total_cmp(&b.over())) else { break };
+            if used > goal - tight {
+                while used > goal - roomy {
+                    let Some(p) = all.values_mut().filter(|p| p.own > 1.5 && !(hurry && p.grew > 0.3)).max_by(|a, b| a.over().total_cmp(&b.over())) else { break };
                     used -= p.own;
                     p.empty();
                     every = AT_ONCE;
                 }
             }
-            // What's left until the next look, divided by how much they do. Growth can be anything, so all of it counts
+            // What's left until the next look, divided by how much they do, and most of it to those that are growing. Growth can be anything, so all of it counts
             // as their own. That's what makes the goal certain.
             let left = (goal - used).max(2.0);
-            let sum: f64 = all.values().map(|p| p.share).sum::<f64>().max(1.0);
-            for p in all.values_mut() { let more = (left * p.share / sum).max(0.5); p.limit(p.all + more); }
+            let part = |p: &Program| p.share + if p.grew > 0.3 { goal } else { 0.0 };
+            let sum: f64 = all.values().map(part).sum::<f64>().max(1.0);
+            for p in all.values_mut() { let more = (left * part(p) / sum).max(0.5); p.limit(p.all + more); }
         }
     }
 }
@@ -141,17 +148,18 @@ fn watch(engine: u32, port: HANDLE) -> Option<HANDLE> { unsafe {
 } }
 
 /// Sizes in MB: `own` is memory nobody shares, `all` includes shared code, `size` is what it asked for in total.
-struct Program { handle: HANDLE, own: f64, all: f64, size: f64, busy: f64, share: f64, cpu: u64, seen: Instant, #[cfg(feature = "testing")] pid: u32, #[cfg(feature = "testing")] emptied: u32 }
+struct Program { handle: HANDLE, own: f64, grew: f64, all: f64, size: f64, busy: f64, share: f64, cpu: u64, seen: Instant, #[cfg(feature = "testing")] pid: u32, #[cfg(feature = "testing")] emptied: u32 }
 impl Drop for Program { fn drop(&mut self) { unsafe { let _ = CloseHandle(self.handle); } } }
 impl Program {
     fn open(pid: u32) -> Option<Self> {
         let handle = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) }.ok()?;
-        Some(Self { handle, own: 0.0, all: 0.0, size: 0.0, busy: 0.0, share: 0.0, cpu: 0, seen: Instant::now(), #[cfg(feature = "testing")] pid, #[cfg(feature = "testing")] emptied: 0 })
+        Some(Self { handle, own: 0.0, grew: 0.0, all: 0.0, size: 0.0, busy: 0.0, share: 0.0, cpu: 0, seen: Instant::now(), #[cfg(feature = "testing")] pid, #[cfg(feature = "testing")] emptied: 0 })
     }
     /// Looks at it again. False once it has ended.
     fn look(&mut self) -> bool {
         if unsafe { WaitForSingleObject(self.handle, 0) } == WAIT_OBJECT_0 { return false; }
         let Some(m) = ram::memory(self.handle) else { return false };
+        self.grew = mb(m.own) - self.own;
         (self.own, self.all, self.size) = (mb(m.own), mb(m.all), mb(m.size));
         let (mut a, mut b, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
         if unsafe { GetProcessTimes(self.handle, &mut a, &mut b, &mut kernel, &mut user) }.is_ok() {

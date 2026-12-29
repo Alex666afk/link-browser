@@ -38,6 +38,12 @@ pub fn status() -> Ram {
     ram
 }
 
+/// How much memory Windows can still hand out, counting what it would keep on the disk. In MB.
+pub fn left() -> u64 {
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() { m.ullAvailPageFile >> 20 } else { 0 }
+}
+
 /// Link's own programs. Not others you started from it, such as a file you opened.
 pub fn family() -> HashSet<u32> {
     let me = std::process::id();

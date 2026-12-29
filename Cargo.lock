@@ -3276,7 +3276,7 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
 name = "link"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "adblock",
  "aes-gcm",

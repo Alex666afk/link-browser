@@ -31,11 +31,21 @@ const PILE_TIME: Duration = Duration::from_secs(2);
 const SLEEP_AFTER: Duration = Duration::from_secs(15 * 60);
 const SONG_GAP: Duration = Duration::from_secs(180);
 const ULTRA_SLEEP_AFTER: Duration = Duration::from_secs(3);
+/// Ultra RAM Saver freezes tabs. They hardly use memory then, but Windows still keeps room for them on the disk.
+/// The ones you left longest ago are closed when there are more than this, or when Windows has less left than this (MB).
+const MOST_FROZEN: usize = 30;
+const KEEP_LEFT: u64 = 1500;
 const MINIMIZED_SLEEP_AFTER: Duration = Duration::from_secs(30);
 /// How long a page stays awake for one it opened in a new tab. Sign-in windows can take as long as they need.
 const CONNECTED: Duration = Duration::from_secs(3 * 60);
 const TIP_AGAIN: u64 = 3_600_000;
 pub const TIP_NOT_NOW: u64 = 86_400_000;
+
+fn keep_left() -> u64 {
+    #[cfg(feature = "testing")]
+    if let Some(mb) = std::env::var("LINK_KEEP_LEFT").ok().and_then(|v| v.parse().ok()) { return mb; }
+    KEEP_LEFT
+}
 
 pub struct Tab {
     pub id: TabId,
@@ -61,6 +71,9 @@ pub struct Tab {
     older: Vec<String>,
     newer: Vec<String>,
     scroll: f64,
+    /// Its page is stopped as it is; `put_away` is what's needed to load it again, should it have to close.
+    pub frozen: bool,
+    put_away: Option<Snapshot>,
     fresh: bool,
     pub last_active: Instant,
     /// The tab this one was opened from, if they may still talk to each other: until when.
@@ -77,6 +90,16 @@ impl Tab {
     pub fn can_back(&self) -> bool { self.can_back || !self.older.is_empty() }
     pub fn can_forward(&self) -> bool { self.can_forward || !self.newer.is_empty() }
     pub fn waits(&self) -> bool { self.page.is_none() && !self.is_internal() }
+    /// Closes the page. The tab stays, and loads it again when you go back to it.
+    fn sleep(&mut self, snap: Snapshot) {
+        self.older.extend(snap.older);
+        self.newer.splice(0..0, snap.newer);
+        self.scroll = snap.scroll;
+        self.page = None;
+        self.frozen = false;
+        self.can_back = false;
+        self.can_forward = false;
+    }
     fn plays(&self) -> bool { self.audible || self.quiet_since.is_some_and(|t| t.elapsed() < SONG_GAP) }
 }
 
@@ -265,7 +288,7 @@ impl App {
         let at = o.index.unwrap_or_else(|| after.map_or(self.tabs.len(), |i| i + 1)).min(self.tabs.len());
         self.tabs.insert(at, Tab {
             id, title, private: o.private, page: None, loading: false, failed: false, audible: false, quiet_since: None, muted: false, keep_awake: false, zoom: 1.0, blocked: 0, problem: None, search: None, can_back: false,
-            can_forward: false, older: vec![], newer: vec![], scroll: 0.0, fresh: true, last_active: Instant::now(), asked: None, icon: None, url: o.url,
+            can_forward: false, older: vec![], newer: vec![], scroll: 0.0, frozen: false, put_away: None, fresh: true, last_active: Instant::now(), asked: None, icon: None, url: o.url,
             opened_by: o.from.map(|t| (t, (!o.opener.as_ref().is_some_and(|w| w.is_window)).then(|| Instant::now() + CONNECTED))),
         });
         if behind { self.last_opened = (self.active, id); }
@@ -298,7 +321,10 @@ impl App {
         let restarting = self.restarting.is_some();
         let Some(i) = self.index_of(id) else { return };
         let tab = &mut self.tabs[i];
-        if tab.page.is_some() { return; }
+        if let Some(p) = &tab.page {
+            if std::mem::take(&mut tab.frozen) { tab.put_away = None; self.engine.cap.hurry(); p.thaw(); }
+            return;
+        }
         tab.problem = None;
         if tab.is_internal() {
             if let Some(q) = search_query(&tab.url) && tab.search.as_ref().is_none_or(|s| s.query != q) {
@@ -371,6 +397,8 @@ impl App {
         if to_internal || tab.page.is_none() {
             if remember && tab.url != url && !(tab.is_new() && to_internal && url.starts_with(NEWTAB)) { let from = tab.url.clone(); tab.older.push(from); }
             tab.page = None;
+            tab.frozen = false;
+            tab.put_away = None;
             tab.can_back = false;
             tab.can_forward = false;
             tab.search = None;
@@ -506,8 +534,8 @@ impl App {
         if let Some(n) = self.notices.iter().map(|n| n.until).min() { self.ctx.request_repaint_after(n - now); }
         self.store.save(false);
         if self.store.unsaved() { self.ctx.request_repaint_after(Duration::from_millis(450)); }
-        let awake = self.tabs.iter().filter(|t| t.page.is_some()).count();
-        self.ctx.request_repaint_after(Duration::from_secs(if ultra && awake > 1 { 2 } else { 30 }));
+        let (awake, frozen) = (self.tabs.iter().filter(|t| t.page.is_some() && !t.frozen).count(), self.tabs.iter().any(|t| t.frozen));
+        self.ctx.request_repaint_after(Duration::from_secs(if ultra && awake > 1 { 2 } else if frozen { 10 } else { 30 }));
     }
 
     fn on_job(&mut self, job: Job) {
@@ -625,14 +653,14 @@ impl App {
             Event::CanSleep(answer) => {
                 tab.asked = None;
                 let Some(snap) = answer else { return };
-                if self.restarting.is_none() && !self.can_sleep(i) { return; } // you came back to it in the meantime
+                if self.restarting.is_some() { return self.tabs[i].sleep(snap); }
+                if !self.can_sleep(i) { return; } // you came back to it in the meantime
+                let ultra = self.store.settings.ultra_saver;
                 let tab = &mut self.tabs[i];
-                tab.older.extend(snap.older);
-                tab.newer.splice(0..0, snap.newer);
-                tab.scroll = snap.scroll;
-                tab.page = None;
-                tab.can_back = false;
-                tab.can_forward = false;
+                match &tab.page {
+                    Some(p) if ultra => { p.freeze(); tab.frozen = true; tab.put_away = Some(snap); }
+                    _ => tab.sleep(snap),
+                }
             }
             _ => {}
         }
@@ -662,11 +690,11 @@ impl App {
 
     // ---------- memory ----------
     /// Tabs you aren't looking at give their memory back. Not while they load, play sound or hold
-    /// text you haven't sent, and never private ones: their page would be lost for good.
+    /// text you haven't sent. Private ones only when they're frozen: closed, their page would be lost for good.
     fn can_sleep(&self, i: usize) -> bool {
         let t = &self.tabs[i];
         let ultra = self.store.settings.ultra_saver;
-        if (!ultra && !self.store.settings.memory_saver) || !t.page.as_ref().is_some_and(Page::is_ready) || t.private || t.plays() || t.loading || t.keep_awake { return false; }
+        if (!ultra && !self.store.settings.memory_saver) || !t.page.as_ref().is_some_and(Page::is_ready) || t.frozen || (t.private && !ultra) || t.plays() || t.loading || t.keep_awake { return false; }
         // A sign-in window still has to tell this page how it went.
         if self.tabs.iter().any(|c| c.page.is_some() && c.opened_by.is_some_and(|(by, until)| by == t.id && until.is_none_or(|u| u > Instant::now()))) { return false; }
         if t.id == self.active { return ultra && self.minimized.is_some_and(|m| m.elapsed() >= MINIMIZED_SLEEP_AFTER); }
@@ -678,6 +706,9 @@ impl App {
             self.tabs[i].asked = Some(Instant::now());
             if let Some(p) = &self.tabs[i].page { p.ask_to_sleep(&self.events, false); }
         }
+        // One at a time, as it takes a moment until Windows has the memory back.
+        let frozen = self.tabs.iter().filter(|t| t.frozen).count();
+        if frozen > 0 && (frozen > MOST_FROZEN || ram::left() < keep_left()) && let Some(t) = self.tabs.iter_mut().filter(|t| t.frozen && !t.private && t.id != self.active).min_by_key(|t| t.last_active) && let Some(snap) = t.put_away.take() { t.sleep(snap); }
         let limit = Duration::from_secs(self.store.settings.close_idle_after * 60);
         if !limit.is_zero() {
             let old: Vec<TabId> = self.tabs.iter().filter(|t| t.id != self.active && !t.private && !t.plays() && !t.keep_awake && t.last_active.elapsed() > limit).map(|t| t.id).collect();
@@ -688,14 +719,14 @@ impl App {
     /// too, though they're signed out: that is only ever kept in the engine's memory.
     pub fn restart_engine(&mut self) {
         self.restarting = Some(Instant::now());
-        for t in &self.tabs { if let Some(p) = &t.page { p.ask_to_sleep(&self.events, true); } }
+        for t in &mut self.tabs { if let Some(snap) = t.put_away.take() { t.sleep(snap); } else if let Some(p) = &t.page { p.ask_to_sleep(&self.events, true); } }
         self.ctx.request_repaint();
     }
     fn finish_restart(&mut self) {
         let Some(since) = self.restarting else { return };
         let waiting = self.tabs.iter().any(|t| t.page.as_ref().is_some_and(Page::is_ready));
         if waiting && since.elapsed() < Duration::from_millis(1500) { return self.ctx.request_repaint_after(Duration::from_millis(50)); }
-        for t in &mut self.tabs { t.page = None; t.loading = false; t.can_back = false; t.can_forward = false; t.audible = false; }
+        for t in &mut self.tabs { t.page = None; t.frozen = false; t.loading = false; t.can_back = false; t.can_forward = false; t.audible = false; }
         self.extension_page = None;
         self.synced = false;
         self.running = engine_options(&self.store, self.colors.dark);

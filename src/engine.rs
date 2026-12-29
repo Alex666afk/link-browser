@@ -202,7 +202,7 @@ impl Engine {
     /// Runs `job` with a normal page, any one. For things that belong to the whole browser, such as cookies.
     pub fn with_view(&self, job: impl FnOnce(&ICoreWebView2) + 'static) {
         self.pages.borrow_mut().retain(|p| p.upgrade().is_some_and(|p| !p.closed.get()));
-        let live = self.pages.borrow().iter().find_map(|p| p.upgrade()?.live.borrow().as_ref().map(|l| l.view.clone()));
+        let live = self.pages.borrow().iter().filter_map(Weak::upgrade).filter(|p| !p.frozen.get()).find_map(|p| p.live.borrow().as_ref().map(|l| l.view.clone()));
         if let Some(v) = live { return job(&v); }
         let mut helper = self.helper.borrow_mut();
         let (page, since) = helper.get_or_insert_with(|| (self.open(0, "about:blank", false, [1, 1], Snapshot::default(), None), Instant::now()));
@@ -358,7 +358,7 @@ impl Engine {
         let shared = Rc::new(Shared {
             id, host, private, live: RefCell::new(None), closed: Cell::new(false), visible: Cell::new(false), blocked: Cell::new(0),
             url: RefCell::new(url.to_owned()), wanted: RefCell::new(Some(url.to_owned())), middle: RefCell::new(None), scroll: Cell::new(back_to.scroll),
-            scripts: Default::default(), late: Default::default(), turn: Cell::new(0), stopped: Cell::new(false), is_window: opener.as_ref().is_some_and(|o| o.is_window), replaced: Cell::new(0), own: Cell::new(false), unsent: Default::default(), players: Default::default(), find: RefCell::new(None), opener: RefCell::new(opener), ready: Default::default(), escape: self.escape.clone(),
+            scripts: Default::default(), late: Default::default(), turn: Cell::new(0), stopped: Cell::new(false), is_window: opener.as_ref().is_some_and(|o| o.is_window), replaced: Cell::new(0), own: Cell::new(false), unsent: Default::default(), players: Default::default(), started: Cell::new(false), frozen: Cell::new(false), find: RefCell::new(None), opener: RefCell::new(opener), ready: Default::default(), escape: self.escape.clone(),
         });
         if !private && id != 0 && id != EXTENSION_PAGE { self.pages.borrow_mut().push(Rc::downgrade(&shared)); }
         let (events, blocker, dark, downloads) = (self.events.clone(), self.blocker.clone(), self.dark.clone(), self.downloads_dir.clone());
@@ -408,6 +408,10 @@ struct Shared {
     unsent: RefCell<Option<String>>,
     /// Videos inside this page that you clicked, with Ultra RAM Saver on.
     players: RefCell<Vec<String>>,
+    /// Its first page is on its way. Until then `wanted` can still change.
+    started: Cell<bool>,
+    /// Stopped as it is, until you go back to it.
+    frozen: Cell<bool>,
     find: RefCell<Option<ICoreWebView2Find>>,
     opener: RefCell<Option<Opener>>,
     ready: RefCell<Vec<ViewJob>>,
@@ -435,6 +439,7 @@ impl Page {
     /// Puts the page at `rect` (x, y, width, height in pixels), leaving `holes` for menus in front of it.
     /// Returns true if it wasn't visible before.
     pub fn show(&self, rect: [i32; 4], holes: Vec<[i32; 4]>) -> bool {
+        if self.shared.frozen.get() { return false; }
         let [x, y, w, h] = rect;
         if self.placed.get() != Some(rect) {
             self.placed.set(Some(rect));
@@ -478,11 +483,28 @@ impl Page {
             }
         }
     }
+    /// Stops everything the page does. It stays as it is, and its memory can go to the disk until you come back.
+    pub fn freeze(&self) {
+        self.hide();
+        let Some(v) = self.view().and_then(|v| v.cast::<ICoreWebView2_3>().ok()) else { return };
+        self.shared.frozen.set(true);
+        let id = self.shared.id;
+        unsafe { let _ = v.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(move |result, ok| {
+            #[cfg(feature = "testing")]
+            if std::env::var_os("LINK_TELL").is_some() { eprintln!("froze {id} {result:?} {ok}"); }
+            let _ = (id, result, ok);
+            Ok(())
+        }))); }
+    }
+    /// Goes on where it was.
+    pub fn thaw(&self) {
+        if self.shared.frozen.replace(false) && let Some(v) = self.view().and_then(|v| v.cast::<ICoreWebView2_3>().ok()) { unsafe { let _ = v.Resume(); } }
+    }
     pub fn focus(&self) { if let Some(c) = self.controller() { unsafe { let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } } }
 
     pub fn go(&self, url: &str) {
         *self.shared.url.borrow_mut() = url.to_owned();
-        match self.view() {
+        match self.view().filter(|_| self.shared.started.get()) {
             Some(v) => { self.shared.own.set(true); unsafe { let _ = v.Navigate(&HSTRING::from(url)); } }
             None => *self.shared.wanted.borrow_mut() = Some(url.to_owned()),
         }
@@ -910,7 +932,6 @@ unsafe fn connect(env: &ICoreWebView2Environment, controller: &ICoreWebView2Cont
             Ok(())
         })), &mut token)?;
     }
-    view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(PAGE_SCRIPT), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))))?;
 
     // ---- ads, trackers and downloads ----
     view.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
@@ -966,12 +987,22 @@ unsafe fn connect(env: &ICoreWebView2Environment, controller: &ICoreWebView2Cont
     events.push(id, Event::Ready);
     let jobs = std::mem::take(&mut *shared.ready.borrow_mut());
     jobs.into_iter().for_each(|job| job(&view));
+    // The first page waits until Link's own scripts are in place. A quick one would be there before them.
+    let (v, s, b, e) = (view.clone(), shared.clone(), blocker.clone(), events.clone());
+    view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(PAGE_SCRIPT), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, _| {
+        if !s.closed.get() && let Err(why) = first_page(&v, &s, &b) { e.push(id, Event::Failed(why.message())); }
+        Ok(())
+    })))
+} }
+
+unsafe fn first_page(view: &ICoreWebView2, shared: &Rc<Shared>, blocker: &Rc<Blocker>) -> windows::core::Result<()> { unsafe {
+    shared.started.set(true);
     let (wanted, opener) = (shared.wanted.borrow_mut().take(), shared.opener.borrow_mut().take());
     if let Some(o) = opener {
         let url = shared.url.borrow().clone();
         match blocker.page_script(&url).filter(|s| s.early) {
-            Some(script) => { let v = view.clone(); add_script(&view, shared, block::host(&url), blocker.version.get(), script.text, move || o.connect(&v))?; }
-            None => o.connect(&view),
+            Some(script) => { let v = view.clone(); add_script(view, shared, block::host(&url), blocker.version.get(), script.text, move || o.connect(&v))?; }
+            None => o.connect(view),
         }
     } else if let Some(url) = wanted { shared.own.set(true); view.Navigate(&HSTRING::from(url))?; }
     Ok(())
